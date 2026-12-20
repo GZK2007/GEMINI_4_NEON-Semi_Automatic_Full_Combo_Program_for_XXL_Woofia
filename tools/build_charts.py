@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """
-Standalone end-to-end chart builder for XXL WOOFIA screen recordings.
-Reads all .mp4 files in MUSICS/ via Windows Media Foundation (mf_reader.py),
+Standalone end-to-end chart builder for XXL WOOFIA screen recordings (Linux Edition).
+Reads all .mp4 files in MUSICS/ via LinuxVideoReader (ffmpeg / PyAV / OpenCV),
 extracts deskewed 1ms lane signals, detects Blue / Yellow / Purple notes,
 compensates any recording stutter jumps, verifies residuals, and writes charts/*.json.
 """
 
-import glob
+from __future__ import annotations
+
 import json
-import os
 import sys
 from pathlib import Path
-import numpy as np
+
+try:
+    import numpy as np
+except ImportError:
+    print("[错误] 谱面提取工具需要 numpy。请先安装: pip install numpy (或 sudo apt install python3-numpy)")
+    sys.exit(1)
 
 TOOLS_DIR = Path(__file__).resolve().parent
 BASE_DIR = TOOLS_DIR.parent
@@ -19,7 +24,7 @@ MUSICS_DIR = BASE_DIR / "MUSICS"
 CHARTS_DIR = BASE_DIR / "charts"
 
 sys.path.insert(0, str(TOOLS_DIR))
-from mf_reader import MFVideoReader
+from video_reader import LinuxVideoReader
 
 Y_HIT = 1129.5
 FALL_SPEED = 557.90  # px/sec (constant across recordings)
@@ -55,28 +60,43 @@ def detect_nv12_stride(n_bytes, w, h):
 
 
 def extract_deskewed_1d(mp4_path: Path):
-    reader = MFVideoReader(str(mp4_path))
+    reader = LinuxVideoReader(str(mp4_path))
     w, h = reader.width, reader.height
     ts_list, left_list, right_list, mid_list = [], [], [], []
     stride, ah = None, None
-    while True:
-        res = reader.read_nv12()
-        if res is None:
-            break
-        ts, raw = res
-        arr = np.frombuffer(raw, dtype=np.uint8)
-        if stride is None:
-            stride, ah = detect_nv12_stride(len(arr), w, h)
-        y_img = arr[: ah * stride].reshape((ah, stride))[:h, :w]
-        uv_img = arr[ah * stride : ah * stride + (ah // 2) * stride].reshape((ah // 2, stride))[: h // 2, :w]
-        u_img = uv_img[:, 0::2]
-        v_img = uv_img[:, 1::2]
+    try:
+        if reader.supports_nv12:
+            while True:
+                res = reader.read_nv12()
+                if res is None:
+                    break
+                ts, raw = res
+                arr = np.frombuffer(raw, dtype=np.uint8)
+                if stride is None:
+                    stride, ah = detect_nv12_stride(len(arr), w, h)
+                y_img = arr[: ah * stride].reshape((ah, stride))[:h, :w]
+                uv_img = arr[ah * stride : ah * stride + (ah // 2) * stride].reshape(
+                    (ah // 2, stride)
+                )[: h // 2, :w]
+                u_img = uv_img[:, 0::2]
+                v_img = uv_img[:, 1::2]
 
-        ts_list.append(ts)
-        left_list.append(strip_rgb_from_nv12(y_img, u_img, v_img, 176, 224))
-        right_list.append(strip_rgb_from_nv12(y_img, u_img, v_img, 622, 670))
-        mid_list.append(strip_rgb_from_nv12(y_img, u_img, v_img, 360, 480))
-    reader.close()
+                ts_list.append(ts)
+                left_list.append(strip_rgb_from_nv12(y_img, u_img, v_img, 176, 224))
+                right_list.append(strip_rgb_from_nv12(y_img, u_img, v_img, 622, 670))
+                mid_list.append(strip_rgb_from_nv12(y_img, u_img, v_img, 360, 480))
+        else:
+            while True:
+                res = reader.read_frame()
+                if res is None:
+                    break
+                ts, rgb = res
+                ts_list.append(ts)
+                left_list.append(rgb[:, 176:224, :].mean(axis=1).astype(np.uint8))
+                right_list.append(rgb[:, 622:670, :].mean(axis=1).astype(np.uint8))
+                mid_list.append(rgb[:, 360:480, :].mean(axis=1).astype(np.uint8))
+    finally:
+        reader.close()
 
     ts = np.array(ts_list, dtype=np.float64)
     left = np.stack(left_list, axis=0)
@@ -284,7 +304,9 @@ def main():
         ts_rel = np.array([e["t"] - t0 for e in events])
         rem = (ts_rel - np.round(ts_rel / step16) * step16) * 1000.0
         rem_base = np.median(rem[:30])
-        rem_c = ((ts_rel - rem_base / 1000.0) - np.round((ts_rel - rem_base / 1000.0) / step16) * step16) * 1000.0
+        rem_c = (
+            (ts_rel - rem_base / 1000.0) - np.round((ts_rel - rem_base / 1000.0) / step16) * step16
+        ) * 1000.0
         i = 10
         while i < len(rem_c) - 10:
             before_med = float(np.median(rem_c[max(0, i - 10) : i]))
@@ -297,7 +319,9 @@ def main():
                     if "t_end" in events[k]:
                         events[k]["t_end"] -= shift_s
                 ts_rel = np.array([e["t"] - t0 for e in events])
-                rem_c = ((ts_rel - rem_base / 1000.0) - np.round((ts_rel - rem_base / 1000.0) / step16) * step16) * 1000.0
+                rem_c = (
+                    (ts_rel - rem_base / 1000.0) - np.round((ts_rel - rem_base / 1000.0) / step16) * step16
+                ) * 1000.0
                 i += 15
             else:
                 i += 1
