@@ -7,6 +7,8 @@ XXL WOOFIA Rhythm Game Auto-Player (F / J)
 - Global Q key trigger (works while the game window is focused).
 """
 
+from __future__ import annotations
+
 import ctypes
 from ctypes import wintypes
 import json
@@ -129,8 +131,11 @@ def is_admin() -> bool:
 # ---------------------------------------------------------------------------
 # Chart Loading & Action Schedule Compilation
 # ---------------------------------------------------------------------------
-BASE_DIR = Path(__file__).resolve().parent
+IS_FROZEN = getattr(sys, "frozen", False)
+BASE_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR)).resolve() if IS_FROZEN else BASE_DIR
 CHARTS_DIR = BASE_DIR / "charts"
+BUNDLED_CHARTS_DIR = BUNDLE_DIR / "charts"
 
 TAP_HOLD_SEC = 0.035          # Hold duration for blue / yellow single taps (35 ms)
 PURPLE_TAP_INTERVAL = 0.045   # Rapid tap period for purple notes (~22.2 taps/sec)
@@ -139,12 +144,24 @@ PURPLE_TAIL_SAFETY = 0.120    # Stop purple taps at least 120 ms before next not
 
 
 def load_available_charts() -> list[dict]:
+    # In frozen (.exe) mode, load built-in charts first and allow external charts/ next to the .exe
+    # to override or add new songs without rebuilding the executable.
+    chart_files: dict[str, Path] = {}
+    search_dirs = [BUNDLED_CHARTS_DIR]
+    if CHARTS_DIR != BUNDLED_CHARTS_DIR:
+        search_dirs.append(CHARTS_DIR)
+
+    for directory in search_dirs:
+        if not directory.exists():
+            continue
+        for p in sorted(directory.glob("*.json")):
+            chart_files[p.name.lower()] = p
+
     charts = []
-    if not CHARTS_DIR.exists():
-        return charts
-    for p in sorted(CHARTS_DIR.glob("*.json")):
+    for name in sorted(chart_files):
+        p = chart_files[name]
         try:
-            with open(p, "r", encoding="utf-8") as f:
+            with open(p, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
             data["_path"] = str(p)
             charts.append(data)
@@ -362,12 +379,20 @@ def play_chart(
 # Interactive CLI Menu
 # ---------------------------------------------------------------------------
 def main() -> None:
+    try:
+        ctypes.windll.kernel32.SetConsoleTitleW("XXL WOOFIA 音游自动按键程序 (F / J)")
+    except Exception:
+        pass
+
     print("=" * 60)
     print("       XXL WOOFIA 音游自动按键程序 (F / J)")
     print("=" * 60)
     if not is_admin():
         print("[提示] 当前未以管理员权限运行。若游戏窗口以管理员身份运行导致按键无反应，")
-        print("       请右键以管理员身份运行本程序或 start.bat。")
+        if IS_FROZEN:
+            print("       请右键本程序「以管理员身份运行」。")
+        else:
+            print("       请右键以管理员身份运行本程序或 start.bat。")
 
     charts = load_available_charts()
     if not charts:
@@ -443,4 +468,14 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        if IS_FROZEN:
+            try:
+                input("\n程序发生异常，按回车键退出...")
+            except (EOFError, KeyboardInterrupt):
+                pass
+        sys.exit(1)
